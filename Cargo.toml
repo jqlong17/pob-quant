@@ -1,0 +1,10 @@
+[package]
+name = "pob-quant"
+version = "0.1.0"
+edition = "2021"
+description = "A-Share Quantitative Discipline & Eastmoney Conditional Order CLI (7 Core Laws)"
+
+[profile.release]
+opt-level = 3
+lto = true
+strip = true
