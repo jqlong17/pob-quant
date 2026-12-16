@@ -1,8 +1,8 @@
 [package]
 name = "pob-quant"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
-description = "A-Share Quantitative Discipline & Eastmoney Conditional Order CLI (7 Core Laws)"
+description = "A-Share Quantitative Discipline, Grid Backtest & Portfolio Engine CLI (Zero-Dependency Rust)"
 
 [profile.release]
 opt-level = 3

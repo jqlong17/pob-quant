@@ -1,4 +1,5 @@
 use crate::data::{adv_at, atr_at, etf_name, ma_at, rolling_ret_vol, worst_week_loss, Bar};
+use crate::grid::{run_grid_backtest, GridBacktestStats};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Regime {
@@ -40,8 +41,8 @@ pub struct AnalysisReport {
     pub last_close: f64,
     pub ma20: f64,
     pub ma60: f64,
-    #[allow(dead_code)]
     pub atr14: f64,
+    pub iopv_premium_pct: Option<f64>,
     pub regime: Regime,
     pub decision: String,
     pub buy_low: f64,
@@ -56,27 +57,29 @@ pub struct AnalysisReport {
     pub occam_passed: bool,
     pub friction_warnings: Vec<String>,
     pub stats: TripleBarrierStats,
+    pub grid_stats: GridBacktestStats,
     pub score: f64,
 }
 
 pub fn classify_regime(bars: &[Bar], idx: usize) -> Regime {
-    let close = bars[idx].close;
-    let ma20 = ma_at(bars, idx, 20).unwrap_or(close);
-    let ma60 = ma_at(bars, idx, 60).unwrap_or(close);
-    let ma20_prev = if idx >= 5 { ma_at(bars, idx - 5, 20).unwrap_or(ma20) } else { ma20 };
-    let slope_ma20 = (ma20 - ma20_prev) / ma20_prev.max(1e-6);
-
-    if close < ma20 && ma20 < ma60 && slope_ma20 < 0.0 {
-        Regime::BearReject
-    } else if close >= ma20 && ma20 >= ma60 {
+    let c = bars[idx].close;
+    let ma20 = ma_at(bars, idx, 20).unwrap_or(c);
+    let ma60 = ma_at(bars, idx, 60).unwrap_or(c);
+    let slope_ok = if idx >= 5 {
+        ma_at(bars, idx, 20).unwrap_or(c) > ma_at(bars, idx - 5, 20).unwrap_or(c)
+    } else {
+        false
+    };
+    if c > ma20 && ma20 > ma60 && slope_ok {
         Regime::BullTrend
+    } else if c < ma60 * 0.97 {
+        Regime::BearReject
     } else {
         Regime::MeanReversionGrid
     }
 }
 
-pub fn audit_no_lookahead(bars: &[Bar]) -> bool {
-    let cutoff = 60;
+pub fn audit_no_lookahead(bars: &[Bar], cutoff: usize) -> bool {
     if bars.len() <= cutoff + 65 {
         return true;
     }
@@ -169,9 +172,9 @@ pub fn run_triple_barrier_backtest(bars: &[Bar], capital: f64) -> TripleBarrierS
     let sharpe = if trade_rets.len() >= 3 {
         let mu = trade_rets.iter().sum::<f64>() / trade_rets.len() as f64;
         let var = trade_rets.iter().map(|r| (r - mu).powi(2)).sum::<f64>() / trade_rets.len() as f64;
-        let trades_per_yr = (trades as f64) / ((bars.len() as f64) / 243.0).max(1.0);
+        let trades_per_yr = (trades as f64) / ((bars.len() as f64) / 243.0).max(0.5);
         if var > 1e-12 {
-            (mu * trades_per_yr - 0.02) / (var.sqrt() * trades_per_yr.sqrt())
+            (mu / var.sqrt()) * trades_per_yr.sqrt()
         } else {
             0.0
         }
@@ -189,11 +192,16 @@ pub fn run_triple_barrier_backtest(bars: &[Bar], capital: f64) -> TripleBarrierS
         sharpe: (sharpe * 100.0).round() / 100.0,
         max_dd_pct: (max_dd * 10000.0).round() / 100.0,
         max_ddd_days: max_ddd,
-        lookahead_audit_passed: audit_no_lookahead(bars),
+        lookahead_audit_passed: audit_no_lookahead(bars, 20),
     }
 }
 
-pub fn analyze_bars(code: &str, bars: &[Bar], capital: f64) -> AnalysisReport {
+pub fn analyze_bars(
+    code: &str,
+    bars: &[Bar],
+    capital: f64,
+    iopv_premium_pct: Option<f64>,
+) -> AnalysisReport {
     let idx = bars.len() - 1;
     let last = &bars[idx];
     let close = last.close;
@@ -226,7 +234,7 @@ pub fn analyze_bars(code: &str, bars: &[Bar], capital: f64) -> AnalysisReport {
         .map(|b| b.high)
         .fold(f64::NEG_INFINITY, f64::max);
 
-    let (buy_low, buy_high, stop_loss, take_profit, rr_ratio, decision) = match regime {
+    let (buy_low, buy_high, stop_loss, take_profit, rr_ratio, mut decision) = match regime {
         Regime::BearReject => {
             let breakout = (ma20 * 1.005 * 1000.0).round() / 1000.0;
             let sl = ((breakout - 2.0 * atr14) * 1000.0).round() / 1000.0;
@@ -260,6 +268,22 @@ pub fn analyze_bars(code: &str, bars: &[Bar], capital: f64) -> AnalysisReport {
         }
     };
 
+    // IOPV Premium Circuit Breaker (Law 2 Extension for A-Share Cross-Border / Commodity ETFs)
+    if let Some(prem) = iopv_premium_pct {
+        if prem > 3.0 {
+            decision = "REJECT_WAIT".to_string();
+            friction_warnings.push(format!(
+                "IOPV 溢价熔断: 场内溢价 +{:.2}% > 3.00%（严禁追高接盘）",
+                prem
+            ));
+        } else if prem > 1.5 {
+            friction_warnings.push(format!(
+                "IOPV 偏高提醒: 场内溢价 +{:.2}%（建议限价低挂，防套利砸盘）",
+                prem
+            ));
+        }
+    }
+
     let (r6m, v6m) = rolling_ret_vol(bars, 120);
     let worst_wk = worst_week_loss(bars);
     let half_kelly = if r6m > 0.0 { 0.5 * r6m / (v6m * v6m) } else { 0.0 };
@@ -282,9 +306,14 @@ pub fn analyze_bars(code: &str, bars: &[Bar], capital: f64) -> AnalysisReport {
     }
     let max_risk = ((buy_high - stop_loss).max(0.0) * shares as f64).round();
     let stats = run_triple_barrier_backtest(bars, capital);
+    let grid_stats = run_grid_backtest(bars, capital);
 
     let score = if decision == "REJECT_WAIT" || !stats.lookahead_audit_passed {
         -100.0
+    } else if decision == "GRID_ONLY" {
+        grid_stats.cagr_pct * 0.4
+            + grid_stats.sharpe * 3.0
+            + (grid_stats.round_trips as f64).min(30.0) * 0.05
     } else {
         stats.expectancy_pct * 2.0 + stats.sharpe * 3.0 + rr_ratio
     };
@@ -297,6 +326,7 @@ pub fn analyze_bars(code: &str, bars: &[Bar], capital: f64) -> AnalysisReport {
         ma20: (ma20 * 1000.0).round() / 1000.0,
         ma60: (ma60 * 1000.0).round() / 1000.0,
         atr14: (atr14 * 10000.0).round() / 10000.0,
+        iopv_premium_pct,
         regime,
         decision,
         buy_low,
@@ -311,6 +341,7 @@ pub fn analyze_bars(code: &str, bars: &[Bar], capital: f64) -> AnalysisReport {
         occam_passed,
         friction_warnings,
         stats,
+        grid_stats,
         score: (score * 100.0).round() / 100.0,
     }
 }

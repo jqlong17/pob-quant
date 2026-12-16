@@ -1,42 +1,38 @@
 ---
 name: pob-quant
-description: >-
-  Deterministic, zero-dependency Rust CLI enforcing 7 quantitative trading discipline laws
-  (Occam gate, friction/lot check, 60-day look-ahead audit, Triple-Barrier historical win rate,
-  market regime & R:R >= 1.8 gate, Half-Kelly sizing, and Gym-Time Lock) before generating
-  A-share conditional order plans. Use whenever an AI Agent needs to audit an A-share ETF/stock
-  CSV, scan a universe for the highest-conviction conditional order, or check capital & trading-hour
-  discipline without hallucinating prices or probabilities.
+description: Run A-share ETF market data fetching, IOPV premium circuit-breaker checks, 32-ETF discipline scanning (Ernest Chan 7 Laws + dedicated OHLC grid backtesting), multi-asset portfolio allocation, and capital/time guardrails via the zero-dependency `pob-quant` Rust CLI.
 ---
 
-# `pob-quant` — AI-First Quantitative Discipline CLI
+# pob-quant Skill
 
-## When to Use
-- Before proposing **any** A-share conditional order (buy trigger, stop-loss, take-profit, or grid range).
-- To verify a strategy has **zero look-ahead bias** (60-day truncation audit) and positive **Triple-Barrier historical expectancy**.
-- To enforce **refusal to trade** (`REJECT_WAIT`) during bear trends or low Reward-to-Risk (`R:R < 1.8`).
-- To check personal capital cushion and intraday **Gym-Time Lock** (`09:30–15:00`).
+Use `pob-quant` whenever the user asks for A-share ETF screening, conditional-order parameters (Eastmoney / 东方财富), grid backtesting, IOPV premium checks, or multi-asset ETF portfolio allocation.
 
-## Commands (Always Prefer `--json` for AI Consumption)
+## Standard Workflow
 
-### 1. Analyze a Single Ticker CSV
-```bash
-pob-quant analyze --csv <path/to/512890.csv> --code 512890 --capital 50000 --json
-```
-Expected CSV header: `date,open,close,high,low,volume,amount`.
+1. **Refresh Market Data & Real-Time IOPV** (no Python required):
+   ```bash
+   pob-quant fetch --dir ./data
+   ```
+   Downloads front-adjusted daily bars for 32 liquid A-share ETFs plus `iopv.csv` (real-time IOPV premium/discount).
 
-### 2. Scan a Directory of ETFs / Stocks
-```bash
-pob-quant scan --dir <path/to/data_dir> --capital 50000 --json
-```
-Returns a JSON array sorted descending by composite `score`. Any ticker failing bear-trend, R:R, or look-ahead checks receives `decision: "REJECT_WAIT"` and `score: -100`.
+2. **Check Law 7 Discipline Guard** (optional, if user shares savings/expenses or asks during trading hours):
+   ```bash
+   pob-quant guard --liquid 300000 --expense 10000 --capital 50000 --time 16:30
+   ```
 
-### 3. Check Personal Discipline & Gym-Time Lock (Law 7)
-```bash
-pob-quant guard --liquid 300000 --expense 10000 --capital 50000 --time 10:30
-```
+3. **Scan 32-ETF Pool** (JSON for structured reasoning):
+   ```bash
+   pob-quant scan --dir ./data --capital 50000 --json
+   ```
+   - Respect `decision`: `ACTIONABLE` (trend conditional order), `GRID_ONLY` (use `grid_stats`, never trend stats), `REJECT_WAIT` (do not recommend buying; check `friction_warnings` for `IOPV 溢价熔断`).
 
-## Agent Output Rules
-1. Never override a `REJECT_WAIT` verdict into a left-side buy recommendation.
-2. Always report `trades`, `winRate`, `expectancyPct`, `sharpe`, `maxDdPct`, `maxDddDays`, and `lookaheadPassed` verbatim from JSON output.
-3. Always append a brief disclaimer: quantitative model calculation only, not investment advice.
+4. **Run Multi-Asset Portfolio Engine** (recommended for diversified capital):
+   ```bash
+   pob-quant portfolio --dir ./data --capital 50000 --json
+   ```
+   Outputs 50% All-Weather Risk Parity + 50% Weekly Top-2 Momentum + Carver 6% dead-band buffer with exact 100-share lots and remaining cash.
+
+## Hard Rules for Agents
+- Never override an `IOPV 溢价熔断` (> 3.0% premium) or `REJECT_WAIT` verdict into a buy recommendation.
+- Report real backtest metrics verbatim (including drawdown, Sharpe, and turnover).
+- Always append a concise compliance disclaimer noting that outputs are quantitative calculations, not investment advice.

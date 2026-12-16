@@ -106,14 +106,5 @@ pub fn rolling_ret_vol(bars: &[Bar], lookback: usize) -> (f64, f64) {
 }
 
 pub fn etf_name(code: &str) -> &str {
-    match code {
-        "510300" => "沪深300ETF",
-        "159915" => "创业板ETF",
-        "510500" => "中证500ETF",
-        "512890" => "红利低波ETF",
-        "518880" => "黄金ETF",
-        "513100" => "纳指ETF",
-        "511010" => "国债ETF",
-        _ => code,
-    }
+    crate::fetch::lookup_etf_name(code)
 }
